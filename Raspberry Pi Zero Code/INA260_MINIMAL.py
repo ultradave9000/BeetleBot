@@ -1,4 +1,4 @@
-import smbus
+#import smbus
 
 class INA260:
 
@@ -10,8 +10,9 @@ class INA260:
     _INA260_CURRENT_LSB      = 1.25 #mA
 
     # Constructor
-    def __init__(self, dev_address=_INA260_DEVICE_ADDRESS):
-        self.i2c = smbus.SMBus(1) #/dev/i2c-1
+    def __init__(self, i2c_bus, dev_address=_INA260_DEVICE_ADDRESS):
+        #self.i2c = smbus.SMBus(1) #/dev/i2c-1
+        self.i2c = i2c_bus
         self.dev_address = dev_address
 
     def twos_compliment_to_int(self, val, len):

@@ -1,18 +1,18 @@
 
-from smbus2 import SMBus # i2c (low level for communication with I2CTarget on Servo 2040)
+#from smbus2 import SMBus # i2c (low level for communication with I2CTarget on Servo 2040)
 
 # ===========================================================================
 # Servo2040 Class
 # ===========================================================================
 
-# v1.0
-# 8 Nov 26
+# v1.1
+# 28 Nov 26
 
 class Servo2040:
 # need some error handling here in case 2040 isn't running?
 
-    def __init__(self, bus_number, address, num_servos, reg_start, reg_enable_mask, reg_status, reg_version):
-        self.bus = SMBus(bus_number)
+    def __init__(self, bus, address, num_servos, reg_start, reg_enable_mask, reg_status, reg_version):
+        self.bus = bus
         self.address = address
         self.num_servos = num_servos # this is a bit redundant, code is really designed around having 18 anyway.
         self.reg_start = reg_start
@@ -22,6 +22,19 @@ class Servo2040:
 
     def close(self):
         self.bus.close()
+
+    def convert_angle(self, angle):
+        # Convert angle from -90 to 90, to 0 to 180, and convert to integer
+        
+        if angle < -90:
+            angle = -90
+
+        if angle > 90:
+            angle = 90
+
+        angle = angle + 90
+        
+        return(round(angle))
 
     def set_servo(self, servo, angle):
         """
@@ -34,13 +47,7 @@ class Servo2040:
         if servo < 0 or servo >= self.num_servos:
             raise ValueError("Servo must be 0-17")
 
-        if angle < -90:
-            angle = -90
-
-        if angle > 90:
-            angle = 90
-
-        value = angle + 90
+        value = self.convert_angle(angle)
 
         self.bus.write_i2c_block_data(
             self.address,
@@ -61,14 +68,7 @@ class Servo2040:
         values = []
 
         for angle in angles:
-
-            if angle < -90:
-                angle = -90
-
-            if angle > 90:
-                angle = 90
-
-            values.append(int(angle + 90))
+            values.append(self.convert_angle(angle))
 
         self.bus.write_i2c_block_data(
             self.address,

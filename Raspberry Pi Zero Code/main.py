@@ -1,5 +1,5 @@
-# v0.10
-# 8 Nov 26
+# v0.14
+# 28 Nov 26
 
 # Code for Pi Zero 2W
 # Interfaces with Pimoroni Servo 2040 via I2C
@@ -25,23 +25,27 @@
 
 #import math
 from INA260_MINIMAL import INA260 # Charkster's minimal package for the INA260 https://github.com/charkster/INA260
-#import pygame # graphics, controller inputs
+from evdev import InputDevice
 from numpy import clip # clamps a number between upper and lower bound
 import asyncio # asynchronous functions
 #import time
 from smbus2 import SMBus # i2c (low level for communication with I2CTarget on Servo 2040)
 from gpiozero import RGBLED # for Squid LED (see info here https://gpiozero.readthedocs.io/en/stable/api_output.html#rgbled)
 from colorzero import Color # colour library for referencing convenient colours
+
 from servo2040 import Servo2040 # custom servo class for Pimoroni Servo2040 board
+from controller import Controller # customer controller class for PS3 controller
 
 # ============================================================
 # Configuration
 # ============================================================
 
 # I2C
-I2C_BUS = 1
+#I2C_BUS = 1
 SERVO2040_ADDRESS = 0x42
 INA260_ADDRESS = 0x40
+I2C_BUS = SMBus(1) # initiate I2C bus for INA260 and Servo2040 communication
+i2c_lock = asyncio.Lock()
 
 # Servos
 NUM_SERVOS = 18
@@ -53,24 +57,34 @@ REG_VERSION = 0x31
 # Servo2040 Board
 servo = Servo2040(I2C_BUS, SERVO2040_ADDRESS, NUM_SERVOS, REG_SERVO_START, REG_ENABLE_MASK, REG_STATUS, REG_VERSION)
 
+# INA260
+ina260 = INA260(I2C_BUS, INA260_ADDRESS);
+ina260.reset_chip()
+
 # Squid LED:
 led = RGBLED(18, 23, 24) # numbers are the GPIO (broadcom) pins
 eye_colour = Color('black') # initial mode colour
 led.off() 
 
-# INA260
-ina260 = INA260(INA260_ADDRESS);
-ina260.reset_chip()
-
-# Electrical system
+# Battery
 BATTERY_CELLS = 2
-MIN_CELL_VOLTAGE = 3.0
+MIN_CELL_VOLTAGE = 3.4
 MAX_CELL_VOLTAGE = 4.2
-WARN_CELL_VOLTAGE = 3.5
-ALARM_CELL_VOLTAGE = 3.25
+WARN_CELL_VOLTAGE = 3.6
+ALARM_CELL_VOLTAGE = 3.4
 VOLTAGE_MONITOR_INTERVAL = 10 # seconds
 CURRENT_MONITOR_INTERVAL = 0.1  # seconds
 
+# PS3 Controller
+CONTROLLER_DEVICE = "/dev/input/event4"
+DEAD_ZONE = 0.08
+AXIS_RANGE = 127.5
+try:
+    device = InputDevice(CONTROLLER_DEVICE) # an evdev InputDevice object
+    controller = Controller(device, DEAD_ZONE, AXIS_RANGE) # my custom controller class
+except:
+    print("PS3 controller not connected")
+    controller = False
 
 
 # ============================================================
@@ -107,6 +121,8 @@ async def monitor_voltage():
    # use ina260 to monitor voltage, and update LED accoring to % remaining
    # LED blinks a colour relating to battery voltage, and also blinks medium and fast red corresponding to low volt warn and alarm
    
+   # NB new led.blink commands replace prior ones.
+   
     await asyncio.sleep(1) # INA260 seems to need a short while to wake up.  so pause a second when running this
     
     voltage_alarm = False
@@ -126,7 +142,7 @@ async def monitor_voltage():
         
         if batt_voltage < ALARM_CELL_VOLTAGE * BATTERY_CELLS:
             if voltage_alarm == False:
-                led.blink(on_time = 0.25, off_time = 0.5, on_color = Color('red'), off_color = blink_off_colour) 
+                led.blink(on_time = 0.25, off_time = 0.25, on_color = Color('red'), off_color = blink_off_colour) 
                 voltage_alarm = True
                 voltage_warn = False
         elif batt_voltage < WARN_CELL_VOLTAGE * BATTERY_CELLS:
@@ -137,7 +153,7 @@ async def monitor_voltage():
         else:
             voltage_warn = False
             voltage_alarm = False
-            led.blink(on_time = 0.5, off_time = 2, on_color = voltage_colour, off_color = blink_off_colour)
+            led.blink(on_time = 0.25, off_time = 2, on_color = voltage_colour, off_color = blink_off_colour)
 
         await asyncio.sleep(VOLTAGE_MONITOR_INTERVAL)
 
@@ -158,14 +174,24 @@ async def monitor_current():
         await asyncio.sleep(CURRENT_MONITOR_INTERVAL)
 
 
-async def test_wiggle():
+async def monitor_controller():
+    # Check the status of controller inputs.  Updates the controller object accordingly
+   
+    #separate axes and buttons in the controller class. axes are continuously read; buttons return something only when a button is pressed?    
+          
+    async for event in device.async_read_loop():
+        controller.read_inputs(event)
         
-    while True:
-        servo.set_servo(0, 45)
-        await asyncio.sleep(2)
 
-        servo.set_servo(0, -45)
-        await asyncio.sleep(2)
+async def user_inputs():
+    while True:
+
+        #if controller.triangle == True:
+            #pass
+        #print(controller.left_x)
+        servo.set_servo(0, controller.left_x * 60)
+        await asyncio.sleep(0.05)
+
 
 
 
@@ -198,29 +224,36 @@ async def main():
     except:
         print("Problem getting Servo 2040 status")
 
-    # Main Loop
+    
+    # Commence asynchonous tasks
     async_tasks = []
     
+    async_tasks.append(asyncio.create_task(monitor_voltage())) 
+    
+    if controller: # create following tasks only if a controller is connected
+        async_tasks.append(asyncio.create_task(monitor_controller()))
+        async_tasks.append(asyncio.create_task(user_inputs()))
+    
     try:
-        async_tasks.append(asyncio.create_task(monitor_voltage())) 
-        async_tasks.append(asyncio.create_task(test_wiggle()))
-        
-        while True:
-            await asyncio.Event().wait()
-
+        await asyncio.gather(*async_tasks) # runs multiple tasks concurrently
+    
 
     finally:
-        print("Terminating main loop")
+        print("Stopping the programme")
         led.off()
         for task in async_tasks:
             task.cancel()
         servo.disable_all()
         servo.close()
+        controller.disconnect()
         
 
 
 if __name__ == "__main__":
     # this section runs only if the python script is called directly (instead of when imported as a module in another script)
-    asyncio.run(main())
-    
+    try:
+        asyncio.run(main())
+
+    except KeyboardInterrupt:
+        print("Program terminated")
     
